@@ -5,7 +5,16 @@
       <el-tab-pane label="单条预测" name="single">
         <div class="predict-layout">
           <div class="form-panel">
-            <h3>客户信息录入</h3>
+            <div class="form-head">
+              <h3>客户信息录入</h3>
+              <div class="sample-btns">
+                <el-button size="small" type="primary" plain @click="loadSample(1)">载入违约客户</el-button>
+                <el-button size="small" plain @click="loadSample(0)">载入正常客户</el-button>
+              </div>
+            </div>
+            <div v-if="sample" class="sample-tip">
+              已载入真实客户 {{ sample.customer_id }}，实际标签：{{ sample.label===1?'违约':'正常' }}；23 个原始字段完整参与预测
+            </div>
             <el-form :model="form" label-position="top">
               <el-row :gutter="20">
                 <el-col :span="12"><el-form-item label="信用额度 LIMIT_BAL"><el-input-number v-model.number="form.LIMIT_BAL" :min="0" :max="1000000" style="width:100%" /></el-form-item></el-col>
@@ -35,7 +44,7 @@
               <div class="result-label" :style="{color: result.risk_color}">{{ result.risk_level || (result.label===1?'高风险':'低风险') }}</div>
               <div class="proba-text">违约概率</div>
               <div class="proba-value" :style="{color: result.risk_color}">{{ (result.proba*100).toFixed(2) }}%</div>
-              <el-progress :percentage="result.proba*100" :color="result.risk_color || (result.label===1?'#ff4757':'#00ff88')" :stroke-width="20" />
+              <el-progress :percentage="result.proba*100" :format="formatPct" :color="result.risk_color || (result.label===1?'#ff4757':'#00ff88')" :stroke-width="20" />
               <div class="risk-bars">
                 <div class="risk-bar-item" :class="{active: result.proba < 0.3}"><span>低风险</span><small>&lt;30%</small></div>
                 <div class="risk-bar-item" :class="{active: result.proba >= 0.3 && result.proba < 0.7}"><span>中风险</span><small>30%-70%</small></div>
@@ -92,7 +101,7 @@
 </template>
 <script>
 import { ref, computed } from 'vue'
-import { predictSingle, getSHAP, batchPredict } from '../api'
+import { predictSingle, getSHAP, batchPredict, getSampleCustomer } from '../api'
 import { ElMessage } from 'element-plus'
 export default {
   setup() {
@@ -101,6 +110,17 @@ export default {
     const threshold = ref(0.5), modelName = ref('XGBoost')
     const result = ref(null), shapData = ref(null), predicting = ref(false)
     const batchFile = ref(null), batchModel = ref('XGBoost'), batchLoading = ref(false), batchResult = ref(null)
+    const sample = ref(null)
+    async function loadSample(label) {
+      try {
+        const r = await getSampleCustomer(label)
+        sample.value = r.data
+        form.value = { ...r.data.features }
+        result.value = null
+        shapData.value = null
+        ElMessage.success('已载入客户 ' + r.data.customer_id)
+      } catch (e) { ElMessage.error(e.response?.data?.error || '载入样本失败') }
+    }
     const riskClass = computed(() => {
       if (!result.value) return 'safe'
       if (result.value.proba >= 0.7) return 'danger'
@@ -119,6 +139,7 @@ export default {
       if (result.value.proba >= 0.3) return '中风险：建议人工复核，补充收入证明'
       return '低风险：建议正常审批流程'
     })
+    const formatPct = (p) => p.toFixed(2) + '%'
     async function doPredict() {
       predicting.value = true; result.value = null; shapData.value = null
       try {
@@ -136,7 +157,7 @@ export default {
       catch(e) { ElMessage.error(e.response?.data?.error || '批量预测失败') }
       finally { batchLoading.value = false }
     }
-    return { activeTab, form, threshold, modelName, result, shapData, predicting, batchFile, batchModel, batchLoading, batchResult, riskClass, riskIcon, riskTip, doPredict, handleBatchFile, doBatchPredict }
+    return { activeTab, form, threshold, modelName, result, shapData, predicting, batchFile, batchModel, batchLoading, batchResult, riskClass, riskIcon, riskTip, formatPct, sample, loadSample, doPredict, handleBatchFile, doBatchPredict }
   }
 }
 </script>
@@ -147,6 +168,10 @@ export default {
 .predict-layout { display: grid; grid-template-columns: 1fr 400px; gap: 25px; }
 .form-panel, .result-panel { background: rgba(0,20,40,0.6); border: 1px solid rgba(0,212,255,0.2); border-radius: 12px; padding: 25px; }
 .form-panel h3, .result-panel h3 { color: #00d4ff; margin: 0 0 20px 0; }
+.form-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+.form-head h3 { margin: 0; }
+.sample-btns { display: flex; gap: 8px; }
+.sample-tip { font-size: 12px; color: #00d4ff; background: rgba(0,212,255,0.08); border: 1px solid rgba(0,212,255,0.25); border-radius: 6px; padding: 8px 10px; margin-bottom: 16px; line-height: 1.6; }
 .empty-state { text-align: center; padding: 80px 20px; color: #8ab4f8; }
 .empty-icon { font-size: 64px; margin-bottom: 15px; }
 .result-card { text-align: center; padding: 30px 20px; border-radius: 12px; }

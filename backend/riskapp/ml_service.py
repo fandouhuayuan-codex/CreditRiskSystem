@@ -1,4 +1,5 @@
 import os
+import json
 import pandas as pd
 import numpy as np
 from sklearn.model_selection import train_test_split, GridSearchCV
@@ -17,6 +18,14 @@ MODEL_DIR = settings.MODEL_DIR
 
 
 class MLService:
+    # 派生特征：由原始字段直接计算，不增加前端输入项
+    _BILL = ['BILL_AMT1', 'BILL_AMT2', 'BILL_AMT3', 'BILL_AMT4', 'BILL_AMT5', 'BILL_AMT6']
+    _PAY = ['PAY_AMT1', 'PAY_AMT2', 'PAY_AMT3', 'PAY_AMT4', 'PAY_AMT5', 'PAY_AMT6']
+    _STAT = ['PAY_0', 'PAY_2', 'PAY_3', 'PAY_4', 'PAY_5', 'PAY_6']
+    _DERIVED = ['UTIL_CUR', 'UTIL_MEAN', 'UTIL_MAX', 'PAY_RATIO', 'PAY_RATIO_1',
+                'STAT_MEAN', 'STAT_MAX', 'STAT_TREND', 'BILL_TREND', 'PAY_TOTAL']
+    _EPS = 1e-6
+
     def __init__(self, df: pd.DataFrame, label_col='default_payment'):
         self.df = df.copy()
         self.label_col = label_col
@@ -48,6 +57,16 @@ class MLService:
                 df[col] = df[col].fillna(median)
             else:
                 df[col] = df[col].fillna(0)
+        df = self._add_derived_features(df)
+        # 派生后重算特征列，使标准化与训练都包含派生特征
+        self.feature_cols = [
+            c for c in df.columns
+            if c != self.label_col
+            and c != 'customer_id'
+            and c.upper() != 'ID'
+            and 'default' not in c.lower()
+            and 'payment' not in c.lower()
+        ]
         self.df_clean = df
         X = df[self.feature_cols]
         y = df[self.label_col].astype(int)
@@ -55,6 +74,43 @@ class MLService:
         self.X = X_scaled
         self.y = y
         return self.X, self.y
+
+    @classmethod
+    def _add_derived_features(cls, df):
+        """由原始字段派生比例型与趋势型特征；字段不全时原样返回，保证兼容性。"""
+        d = df.copy()
+        need = ['LIMIT_BAL'] + cls._BILL + cls._PAY + cls._STAT
+        if not all(c in d.columns for c in need):
+            return d
+        try:
+            eps = cls._EPS
+            for c in cls._BILL + cls._PAY + cls._STAT:
+                d[c] = pd.to_numeric(d[c], errors='coerce').fillna(0)
+            d['LIMIT_BAL'] = pd.to_numeric(d['LIMIT_BAL'], errors='coerce').fillna(0)
+            d['UTIL_CUR'] = d['BILL_AMT1'] / (d['LIMIT_BAL'] + eps)
+            d['UTIL_MEAN'] = d[cls._BILL].mean(axis=1) / (d['LIMIT_BAL'] + eps)
+            d['UTIL_MAX'] = d[cls._BILL].max(axis=1) / (d['LIMIT_BAL'] + eps)
+            d['PAY_RATIO'] = d[cls._PAY].sum(axis=1) / (d[cls._BILL].sum(axis=1) + eps)
+            d['PAY_RATIO_1'] = d['PAY_AMT1'] / (d['BILL_AMT2'].abs() + eps)
+            d['STAT_MEAN'] = d[cls._STAT].mean(axis=1)
+            d['STAT_MAX'] = d[cls._STAT].max(axis=1)
+            d['STAT_TREND'] = d['PAY_0'] - d['PAY_6']
+            d['BILL_TREND'] = d['BILL_AMT1'] - d['BILL_AMT6']
+            d['PAY_TOTAL'] = d[cls._PAY].sum(axis=1)
+            for c in cls._DERIVED:
+                d[c] = pd.to_numeric(d[c], errors='coerce')
+            d[cls._DERIVED] = d[cls._DERIVED].replace([np.inf, -np.inf], np.nan).fillna(0)
+        except Exception:
+            return df
+        return d
+
+    @staticmethod
+    def _pos_weight(y):
+        """按训练集负正样本之比给出类别权重，用于代价敏感学习。"""
+        y = np.asarray(y)
+        pos = int((y == 1).sum())
+        neg = int((y == 0).sum())
+        return round(neg / pos, 2) if pos > 0 else 1.0
 
     def train_test_split(self, test_size=0.2, random_state=42, shuffle=True):
         X_train, X_test, y_train, y_test = train_test_split(
@@ -121,6 +177,16 @@ class MLService:
             'auc': float(roc_auc_score(y_true, y_proba))
         }
 
+    def get_confusion_matrix(self, model, X, y_true):
+        """基于给定测试集计算混淆矩阵，保证与指标同口径"""
+        y_pred = model.predict(X)
+        y_true = np.asarray(y_true)
+        tn = int(((y_pred == 0) & (y_true == 0)).sum())
+        fp = int(((y_pred == 1) & (y_true == 0)).sum())
+        fn = int(((y_pred == 0) & (y_true == 1)).sum())
+        tp = int(((y_pred == 1) & (y_true == 1)).sum())
+        return {'tn': tn, 'fp': fp, 'fn': fn, 'tp': tp}
+
     def grid_search_cv(self, estimator, param_grid, X, y, cv=3, scoring='roc_auc', n_jobs=-1):
         grid = GridSearchCV(estimator=estimator, param_grid=param_grid, cv=cv, scoring=scoring, n_jobs=n_jobs)
         grid.fit(X, y)
@@ -176,8 +242,13 @@ class MLService:
         self.models['LightGBM'] = lgbm
         self.metrics['LightGBM'], _ = self._evaluate(lgbm, X_val, y_val)
 
-        # XGBoost
-        xgb_clf = xgb.XGBClassifier(eval_metric='logloss', random_state=42, use_label_encoder=False)
+        # XGBoost（针对类别不平衡：引入类别权重并按验证结果调整树参数）
+        spw = self._pos_weight(y_tr)
+        xgb_clf = xgb.XGBClassifier(
+            eval_metric='logloss', random_state=42, use_label_encoder=False,
+            n_estimators=300, max_depth=4, learning_rate=0.05,
+            subsample=0.8, colsample_bytree=0.8, scale_pos_weight=spw
+        )
         if use_gridsearch:
             param_grid = {'max_depth': [3, 6], 'n_estimators': [100, 200], 'learning_rate': [0.05, 0.1]}
             best_xgb, _, _ = self.grid_search_cv(xgb_clf, param_grid, X_tr, y_tr)
@@ -191,7 +262,29 @@ class MLService:
         for name, model in self.models.items():
             path = os.path.join(MODEL_DIR, f'{name}_{timestamp}.joblib')
             joblib.dump(model, path)
+        # 同步保存推理所需的标准化器与特征列清单，保证预测阶段复用训练参数、不重新拟合
+        joblib.dump(self.scaler, os.path.join(MODEL_DIR, 'scaler_latest.joblib'))
+        with open(os.path.join(MODEL_DIR, 'feature_cols_latest.json'), 'w', encoding='utf-8') as f:
+            json.dump(list(self.feature_cols), f, ensure_ascii=False)
         return self.metrics
+
+    @classmethod
+    def for_inference(cls):
+        """加载训练阶段保存的标准化器与特征列清单。
+
+        预测、批量预测与SHAP解释统一走此入口，避免在推理时重新拟合标准化器，
+        从而保证训练与推理的特征尺度一致。
+        """
+        scaler_path = os.path.join(MODEL_DIR, 'scaler_latest.joblib')
+        cols_path = os.path.join(MODEL_DIR, 'feature_cols_latest.json')
+        if not (os.path.exists(scaler_path) and os.path.exists(cols_path)):
+            return None
+        obj = cls.__new__(cls)
+        obj.scaler = joblib.load(scaler_path)
+        with open(cols_path, 'r', encoding='utf-8') as f:
+            obj.feature_cols = json.load(f)
+        obj.models = {}
+        return obj
 
     def get_feature_importance(self, topn=10):
         if 'XGBoost' in self.models:
@@ -213,6 +306,7 @@ class MLService:
 
     def predict_single(self, x_dict, model_name='XGBoost', threshold=0.5):
         X = pd.DataFrame([x_dict])
+        X = self._add_derived_features(X)
         for col in self.feature_cols:
             if col not in X.columns:
                 X[col] = 0

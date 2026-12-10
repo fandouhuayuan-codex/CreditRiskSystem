@@ -156,7 +156,7 @@ export default {
               ]),
               borderRadius: [4, 4, 0, 0]
             },
-            label: { show: true, position: 'top', color: '#00d4ff', fontSize: 11, formatter: '{c}' }
+            label: { show: true, position: 'top', color: '#00d4ff', fontSize: 11, formatter: (p) => Number(p.value).toFixed(4) }
           }]
         })
       }
@@ -224,7 +224,7 @@ export default {
               ]),
               borderRadius: [0, 4, 4, 0]
             },
-            label: { show: true, position: 'right', color: '#00d4ff', fontSize: 11 }
+            label: { show: true, position: 'right', color: '#00d4ff', fontSize: 11, formatter: (p) => Number(p.value).toFixed(4) }
           }]
         })
       }

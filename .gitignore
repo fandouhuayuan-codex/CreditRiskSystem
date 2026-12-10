@@ -16,5 +16,22 @@ dist/
 .idea/
 .vscode/
 
+# DeepSeek 真实密钥配置（保留 ai_config.example.py 模板）
+backend/riskapp/ai_config.py
+
 # 临时文件
 _check_tmp/
+
+# 本地工作草稿、备份与一次性实验脚本（不纳入仓库）
+.memsearch/
+_outline_work/
+_thesis_work/
+backend/_defense_work/
+backend/_final_guide_work/
+backend/_thesis_template_work/
+backend/_thesis_work/
+backend/_backup_*.docx
+backend/_*.py
+backend/_*.txt
+backend/_*.json
+backend/*.bak_*

@@ -2,10 +2,11 @@ from django.urls import path
 from .views import (
     LoginView, LogoutView, UserInfoView,
     FileUploadView, DataPreviewView, DeleteAllDataView, DataStatsView,
-    TrainModelsView, TrainingHistoryView,
+    TrainModelsView, TrainingHistoryView, FeatureAblationView,
     PredictView, BatchPredictView, ModelDetailView, SHAPView,
+    SampleCustomerView,
     DashboardDataView, ExportReportView,
-    AlertListView, AlertReviewView
+    AlertListView, AlertReviewView, AlertDeleteView, AlertClearView, ChatAssistantView
 )
 
 urlpatterns = [
@@ -18,6 +19,8 @@ urlpatterns = [
     path('stats/', DataStatsView.as_view(), name='stats'),
     path('train/', TrainModelsView.as_view(), name='train'),
     path('training-history/', TrainingHistoryView.as_view(), name='training-history'),
+    path('feature-ablation/', FeatureAblationView.as_view(), name='feature-ablation'),
+    path('predict/sample/', SampleCustomerView.as_view(), name='predict-sample'),
     path('predict/', PredictView.as_view(), name='predict'),
     path('batch-predict/', BatchPredictView.as_view(), name='batch-predict'),
     path('model-detail/<str:model_name>/', ModelDetailView.as_view(), name='model-detail'),
@@ -25,5 +28,8 @@ urlpatterns = [
     path('dashboard/', DashboardDataView.as_view(), name='dashboard'),
     path('export-report/', ExportReportView.as_view(), name='export-report'),
     path('alerts/', AlertListView.as_view(), name='alert-list'),
+    path('alerts/clear/', AlertClearView.as_view(), name='alert-clear'),
     path('alerts/<int:alert_id>/review/', AlertReviewView.as_view(), name='alert-review'),
+    path('alerts/<int:alert_id>/delete/', AlertDeleteView.as_view(), name='alert-delete'),
+    path('chat/', ChatAssistantView.as_view(), name='chat-assistant'),
 ]

@@ -53,9 +53,14 @@
         <el-radio-button label="reviewed">已复核</el-radio-button>
         <el-radio-button label="ignored">已忽略</el-radio-button>
       </el-radio-group>
-      <el-button type="primary" @click="fetchAlerts" :loading="loading">
-        <span>🔄</span> 刷新
-      </el-button>
+      <div class="filter-actions">
+        <el-button type="danger" @click="handleClear">
+          <span>🗑️</span> 一键删除
+        </el-button>
+        <el-button type="primary" @click="fetchAlerts" :loading="loading">
+          <span>🔄</span> 刷新
+        </el-button>
+      </div>
     </div>
 
     <!-- 告警列表 -->
@@ -89,14 +94,16 @@
             {{ row.reviewed_at || '-' }}
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right">
+        <el-table-column label="操作" width="260" fixed="right">
           <template #default="{ row }">
             <template v-if="row.status === 'pending'">
               <el-button type="success" size="small" @click="openReviewDialog(row, 'reviewed')">复核通过</el-button>
               <el-button type="info" size="small" @click="openReviewDialog(row, 'ignored')">忽略</el-button>
+              <el-button type="danger" size="small" @click="handleDelete(row)">删除</el-button>
             </template>
             <template v-else>
               <el-button type="primary" size="small" @click="viewDetail(row)">查看详情</el-button>
+              <el-button type="danger" size="small" @click="handleDelete(row)">删除</el-button>
             </template>
           </template>
         </el-table-column>
@@ -173,8 +180,8 @@
 
 <script>
 import { ref, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
-import { getAlerts, reviewAlert } from '../api'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { getAlerts, reviewAlert, deleteAlert, clearAlerts } from '../api'
 
 export default {
   name: 'Alert',
@@ -255,6 +262,43 @@ export default {
       }
     }
 
+    async function handleDelete(row) {
+      try {
+        await ElMessageBox.confirm(`确认删除 ID 为 ${row.id} 的告警吗？删除后不可恢复。`, '删除确认', {
+          confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning'
+        })
+      } catch (e) {
+        return
+      }
+      try {
+        await deleteAlert(row.id)
+        ElMessage.success('删除成功')
+        if (currentPage.value > 1 && alerts.value.length === 1) currentPage.value -= 1
+        fetchAlerts()
+      } catch (e) {
+        ElMessage.error('删除失败')
+      }
+    }
+
+    async function handleClear() {
+      const scopeText = statusFilter.value === 'all' ? '全部告警' : '当前筛选的告警'
+      try {
+        await ElMessageBox.confirm(`确认删除${scopeText}吗？此操作不可恢复。`, '一键删除确认', {
+          confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning'
+        })
+      } catch (e) {
+        return
+      }
+      try {
+        const res = await clearAlerts(statusFilter.value)
+        ElMessage.success(`已删除 ${res.data.deleted_count} 条告警`)
+        currentPage.value = 1
+        fetchAlerts()
+      } catch (e) {
+        ElMessage.error('删除失败')
+      }
+    }
+
     onMounted(() => {
       fetchAlerts()
     })
@@ -265,7 +309,8 @@ export default {
       reviewDialogVisible, detailDialogVisible, currentAlert,
       reviewAction, reviewNote, submitting,
       fetchAlerts, statusTagType, handlePageChange,
-      openReviewDialog, viewDetail, submitReview
+      openReviewDialog, viewDetail, submitReview,
+      handleDelete, handleClear
     }
   }
 }
@@ -302,6 +347,7 @@ export default {
   align-items: center;
   margin-bottom: 15px;
 }
+.filter-actions { display: flex; gap: 10px; }
 
 .table-container {
   background: rgba(13,33,55,0.6);

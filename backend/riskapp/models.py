@@ -52,6 +52,8 @@ class TrainingLog(models.Model):
     models_metrics = models.JSONField()
     models_params = models.JSONField()
     features = models.JSONField()
+    confusion_matrices = models.JSONField(null=True, blank=True)
+    roc_curves = models.JSONField(null=True, blank=True)
     notes = models.TextField(blank=True, null=True)
 
 

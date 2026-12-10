@@ -13,6 +13,7 @@
           <div class="metric-item"><span>召回率</span><b>{{ (detail.metrics.recall*100).toFixed(2) }}%</b></div>
           <div class="metric-item"><span>F1分数</span><b>{{ (detail.metrics.f1*100).toFixed(2) }}%</b></div>
           <div class="metric-item"><span>AUC</span><b>{{ detail.metrics.auc.toFixed(4) }}</b></div>
+          <div class="metric-item"><span>PR-AUC</span><b>{{ detail.metrics.pr_auc ? detail.metrics.pr_auc.toFixed(4) : '-' }}</b></div>
           <div class="metric-item"><span>KS值</span><b>{{ detail.metrics.ks ? detail.metrics.ks.toFixed(4) : '-' }}</b></div>
         </div>
       </div>
@@ -65,10 +66,12 @@ export default {
             return `FPR: ${p.value[0].toFixed(4)}<br/>TPR: ${p.value[1].toFixed(4)}`
           }
         },
-        grid: { left: 60, right: 30, top: 30, bottom: 50 },
+        grid: { left: 75, right: 40, top: 40, bottom: 75 },
         xAxis: {
           type: 'value',
           name: '假正率 (FPR)',
+          nameLocation: 'middle',
+          nameGap: 32,
           nameTextStyle: { color: '#8ab4f8' },
           axisLine: { lineStyle: { color: '#8ab4f8' } },
           axisLabel: { color: '#8ab4f8' },
@@ -77,6 +80,8 @@ export default {
         yAxis: {
           type: 'value',
           name: '真正率 (TPR)',
+          nameLocation: 'middle',
+          nameGap: 50,
           nameTextStyle: { color: '#8ab4f8' },
           axisLine: { lineStyle: { color: '#8ab4f8' } },
           axisLabel: { color: '#8ab4f8' },

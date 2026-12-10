@@ -1,5 +1,6 @@
 import os
 import io
+import random
 import pandas as pd
 import numpy as np
 from rest_framework.views import APIView
@@ -10,6 +11,8 @@ from django.contrib.auth import authenticate
 from django.utils import timezone
 from .models import AdminUser, CreditCustomer, TrainingLog, PredictHistory, FeatureWeight, RiskAlert
 from .ml_service import MLService
+from .ablation_service import get_experiment_spec, train_feature_mode
+from . import assistant_service
 import joblib
 
 
@@ -149,10 +152,22 @@ class TrainModelsView(APIView):
             }
         }
         metrics = ml.train_all(use_gridsearch=use_grid)
+        # 五个模型各自的 ROC 曲线数据，用于前端绘制对比图
+        roc_curves = {}
+        confusion_matrices = {}
+        for name, mdl in ml.models.items():
+            roc_curves[name] = ml.get_roc_data(mdl, ml.X_test, ml.y_test)
+            confusion_matrices[name] = ml.get_confusion_matrix(mdl, ml.X_test, ml.y_test)
         feat_imp = ml.get_feature_importance(topn=50)
-        TrainingLog.objects.create(models_metrics=metrics, models_params={'use_gridsearch': use_grid, 'smote_ratio': smote_ratio}, features=ml.feature_cols)
+        TrainingLog.objects.create(
+            models_metrics=metrics,
+            models_params={'use_gridsearch': use_grid, 'smote_ratio': smote_ratio},
+            features=ml.feature_cols,
+            confusion_matrices=confusion_matrices,
+            roc_curves=roc_curves,
+        )
         FeatureWeight.objects.create(model_name='XGBoost', weights=feat_imp)
-        return Response({'metrics': metrics, 'feature_importance': feat_imp, 'features': ml.feature_cols, 'class_distribution': class_distribution})
+        return Response({'metrics': metrics, 'roc_curves': roc_curves, 'feature_importance': feat_imp, 'features': ml.feature_cols, 'class_distribution': class_distribution})
 
 
 class TrainingHistoryView(APIView):
@@ -170,6 +185,24 @@ class TrainingHistoryView(APIView):
                 'models_metrics': log.models_metrics,
                 'params': log.models_params
             })
+        return Response(result)
+
+
+class FeatureAblationView(APIView):
+    """特征工程对照实验：分步训练 23 维原始特征与 33 维含派生特征，并排对比。
+
+    GET  返回实验流程、参数、指标中文名、模型清单与派生特征说明（静态口径）；
+    POST 按 feature_mode（raw23 / fe33）现场训练一次，五个模型分别在该特征集合上训练，返回各模型七项指标。
+    """
+    def get(self, request):
+        return Response(get_experiment_spec())
+
+    def post(self, request):
+        mode = request.data.get('feature_mode', 'raw23')
+        try:
+            result = train_feature_mode(mode)
+        except Exception as e:
+            return Response({'error': '特征对照训练失败：' + str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         return Response(result)
 
 
@@ -192,6 +225,34 @@ def _load_model(model_name):
     return joblib.load(os.path.join(settings.MODEL_DIR, latest))
 
 
+class SampleCustomerView(APIView):
+    """随机返回一条真实客户记录，供单条预测演示使用：23 个原始字段完整，派生特征可正常计算"""
+
+    def get(self, request):
+        qs = CreditCustomer.objects.all()
+        label = request.query_params.get('label')
+        if label in ('0', '1'):
+            qs = qs.filter(label=int(label))
+        total = qs.count()
+        if total == 0:
+            return Response({'error': '数据库暂无客户数据，请先上传数据集'}, status=404)
+        obj = qs[random.randint(0, total - 1)]
+        if obj is None or not obj.features_json:
+            return Response({'error': '客户特征数据为空'}, status=404)
+        feats = dict(obj.features_json)
+        feats['default_payment'] = obj.label
+        cid = obj.customer_id
+        try:
+            cid = str(int(float(cid)))
+        except (TypeError, ValueError):
+            cid = str(cid)
+        return Response({
+            'customer_id': cid,
+            'label': obj.label,
+            'features': feats
+        })
+
+
 class PredictView(APIView):
     def post(self, request):
         features = request.data.get('features')
@@ -199,11 +260,9 @@ class PredictView(APIView):
         threshold = float(request.data.get('threshold', 0.5))
         if not features:
             return Response({'error': '缺少 features'}, status=400)
-        df_ref = _get_ref_df()
-        if df_ref is None:
-            return Response({'error': '数据库无样本，请先上传并训练'}, status=400)
-        ml = MLService(df_ref, label_col='default_payment')
-        ml.preprocess()
+        ml = MLService.for_inference()
+        if ml is None:
+            return Response({'error': '未找到训练阶段保存的标准化参数，请先训练模型'}, status=400)
         model = _load_model(model_name)
         if model is None:
             return Response({'error': '未找到已训练模型，请先训练'}, status=400)
@@ -250,11 +309,9 @@ class BatchPredictView(APIView):
                 df = pd.read_excel(file_obj)
         except Exception as e:
             return Response({'error': str(e)}, status=400)
-        df_ref = _get_ref_df()
-        if df_ref is None:
-            return Response({'error': '数据库无样本'}, status=400)
-        ml = MLService(df_ref, label_col='default_payment')
-        ml.preprocess()
+        ml = MLService.for_inference()
+        if ml is None:
+            return Response({'error': '未找到训练阶段保存的标准化参数，请先训练模型'}, status=400)
         model = _load_model(model_name)
         if model is None:
             return Response({'error': '未找到模型'}, status=400)
@@ -304,6 +361,17 @@ class ModelDetailView(APIView):
         if not tl or model_name not in tl.models_metrics:
             return Response({'error': '未找到该模型数据'}, status=404)
         metrics = tl.models_metrics[model_name]
+        # 优先使用训练时统一口径保存的混淆矩阵与 ROC，保证与指标自洽
+        saved_cm = tl.confusion_matrices.get(model_name) if tl.confusion_matrices else None
+        saved_roc = tl.roc_curves.get(model_name) if tl.roc_curves else None
+        if saved_cm is not None and saved_roc is not None:
+            return Response({
+                'metrics': metrics,
+                'confusion_matrix': saved_cm,
+                'roc': saved_roc,
+                'features': tl.features
+            })
+        # 兼容旧记录：字段缺失时回退到原逻辑
         df_ref = _get_ref_df()
         if df_ref is None:
             return Response({'metrics': metrics, 'confusion_matrix': None, 'roc': None})
@@ -338,15 +406,14 @@ class SHAPView(APIView):
             import shap
         except ImportError:
             return Response({'error': '请先安装 shap 库: pip install shap'}, status=400)
-        df_ref = _get_ref_df()
-        if df_ref is None:
-            return Response({'error': '无样本数据'}, status=400)
-        ml = MLService(df_ref, label_col='default_payment')
-        ml.preprocess()
+        ml = MLService.for_inference()
+        if ml is None:
+            return Response({'error': '未找到训练阶段保存的标准化参数，请先训练模型'}, status=400)
         model = _load_model(model_name)
         if model is None:
             return Response({'error': '未找到模型'}, status=400)
         X = pd.DataFrame([features])
+        X = ml._add_derived_features(X)
         for col in ml.feature_cols:
             if col not in X.columns:
                 X[col] = 0
@@ -357,10 +424,29 @@ class SHAPView(APIView):
                 explainer = shap.TreeExplainer(model)
                 shap_values = explainer.shap_values(X_scaled)
             else:
-                explainer = shap.KernelExplainer(model.predict_proba, ml.X[:100])
-                shap_values = explainer.shap_values(X_scaled)
+                # 非树模型使用核解释器；SVM 未开启概率输出，用 decision_function 经 sigmoid 包装为概率
+                df_ref = _get_ref_df()
+                if df_ref is None:
+                    return Response({'error': '无样本数据'}, status=400)
+                bg = ml._add_derived_features(df_ref.drop(columns=['default_payment'], errors='ignore')).head(50)
+                for col in ml.feature_cols:
+                    if col not in bg.columns:
+                        bg[col] = 0
+                background = ml.scaler.transform(bg[ml.feature_cols])
+                if hasattr(model, 'predict_proba'):
+                    predict_fn = model.predict_proba
+                else:
+                    def predict_fn(arr):
+                        decision = model.decision_function(arr)
+                        prob = 1.0 / (1.0 + np.exp(-decision))
+                        return np.column_stack([1.0 - prob, prob])
+                explainer = shap.KernelExplainer(predict_fn, background)
+                shap_values = explainer.shap_values(X_scaled, nsamples=100)
             if isinstance(shap_values, list):
                 shap_values = shap_values[1] if len(shap_values) > 1 else shap_values[0]
+            # 核解释器在部分SHAP版本下返回(样本数, 特征数, 类别数)，取违约类（第2列）
+            if len(shap_values.shape) == 3:
+                shap_values = shap_values[:, :, 1]
             sv = shap_values[0] if len(shap_values.shape) > 1 else shap_values
             contributions = {ml.feature_cols[i]: float(sv[i]) for i in range(min(len(ml.feature_cols), len(sv)))}
             sorted_contrib = dict(sorted(contributions.items(), key=lambda x: abs(x[1]), reverse=True)[:15])
@@ -494,3 +580,37 @@ class AlertReviewView(APIView):
         alert.review_note = note
         alert.save()
         return Response({'message': '操作成功', 'status': alert.status, 'status_display': alert.get_status_display()})
+
+
+class AlertDeleteView(APIView):
+    """删除单条告警"""
+    def delete(self, request, alert_id):
+        try:
+            alert = RiskAlert.objects.get(id=alert_id)
+        except RiskAlert.DoesNotExist:
+            return Response({'error': '告警不存在'}, status=404)
+        alert.delete()
+        return Response({'message': '删除成功', 'id': alert_id})
+
+
+class AlertClearView(APIView):
+    """一键删除告警：可按当前状态筛选批量删除，默认删除全部"""
+    def delete(self, request):
+        status_filter = request.query_params.get('status', '')
+        qs = RiskAlert.objects.all()
+        if status_filter and status_filter != 'all':
+            qs = qs.filter(status=status_filter)
+        count = qs.count()
+        qs.delete()
+        return Response({'message': '删除成功', 'deleted_count': count})
+
+
+class ChatAssistantView(APIView):
+    """智能助手：调用 DeepSeek 解答疑问并引导跳转页面，离线或异常时自动本地兜底"""
+    def post(self, request):
+        message = request.data.get('message', '')
+        history = request.data.get('history') or []
+        if not str(message).strip():
+            return Response({'error': '消息不能为空'}, status=400)
+        result = assistant_service.handle_message(message, history)
+        return Response(result)

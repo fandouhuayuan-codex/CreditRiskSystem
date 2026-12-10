@@ -24,6 +24,7 @@
     </div>
     <div class="main-content"><router-view /></div>
   </div>
+  <ChatAssistant />
 </template>
 
 <script>
@@ -31,8 +32,10 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getAlerts } from './api'
+import ChatAssistant from './components/ChatAssistant.vue'
 
 export default {
+  components: { ChatAssistant },
   setup() {
     const route = useRoute()
     const router = useRouter()
