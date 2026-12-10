@@ -34,4 +34,4 @@ backend/_backup_*.docx
 backend/_*.py
 backend/_*.txt
 backend/_*.json
-backend/*.bak_*
+**/*.bak_*
